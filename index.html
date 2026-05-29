@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>世界地図のヒミツを探ろう！</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/topojson-client@3"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Zen Maru Gothic', 'Hiragino Maru Gothic ProN', sans-serif;
+            background-color: #f8fafc;
+            color: #334155;
+            -webkit-tap-highlight-color: transparent;
+            /* スワイプによるブラウザの「戻る/進む」を防止し、アプリから意図せず離脱するのを防ぐ */
+            overscroll-behavior-y: none;
+            overscroll-behavior-x: none;
+        }
+
+        /* 平面地図は上下スクロール(pan-y)を許可し、スマホでの操作性を確保 */
+        .map-container { 
+            position: relative; width: 100%; height: 100%; 
+            min-height: 280px; 
+            background-color: #f0f9ff; border-radius: 0.75rem; overflow: hidden; 
+            cursor: crosshair; touch-action: pan-y; 
+        }
+        @media (min-width: 768px) { .map-container { min-height: 400px; } }
+        
+        /* 地球儀のみ回転操作のためにスクロールを完全無効化 */
+        #map-globe { touch-action: none; cursor: grab; }
+        #map-globe:active { cursor: grabbing; }
+
+        .land { fill: #cbd5e1; stroke: #94a3b8; stroke-width: 0.5px; transition: fill 0.3s; }
+        .graticule { fill: none; stroke: #cbd5e1; stroke-width: 0.5px; stroke-dasharray: 2,2; opacity: 0.7; }
+        .sphere { fill: #f0f9ff; stroke: #bae6fd; stroke-width: 1.5px; }
+        
+        /* ギミックのハイライト色 */
+        .highlight-a { fill: #FF4B00 !important; } /* 朱色 (グリーンランド等) */
+        .highlight-b { fill: #005AFF !important; } /* 青色 (オーストラリア等) */
+        .highlight-c { fill: #10B981 !important; } /* 緑色 (ブラジル等) */
+        
+        .circle-feature { fill: rgba(246, 170, 0, 0.6); stroke: #c28700; stroke-width: 1.5px; pointer-events: none; }
+        .route-feature { fill: none; stroke: #E60033; stroke-width: 4px; stroke-dasharray: 6 4; pointer-events: none; line-join: round; stroke-linecap: round; }
+        .point-feature { fill: #E60033; stroke: white; stroke-width: 2.5px; pointer-events: none; }
+        .route-feature-blue { fill: none; stroke: #005AFF; stroke-width: 4px; stroke-dasharray: 6 4; pointer-events: none; line-join: round; stroke-linecap: round; }
+        .route-feature-red { fill: none; stroke: #FF4B00; stroke-width: 4px; stroke-dasharray: 6 4; pointer-events: none; line-join: round; stroke-linecap: round; }
+        .point-feature-blue { fill: #005AFF; stroke: white; stroke-width: 2.5px; pointer-events: none; }
+        .point-feature-red { fill: #FF4B00; stroke: white; stroke-width: 2.5px; pointer-events: none; }
+        .point-feature-start { fill: #334155; stroke: white; stroke-width: 2.5px; pointer-events: none; }
+
+        /* スクラッチテキスト（タップで答えを表示） */
+        .secret-text {
+            display: inline-block; background-color: #cbd5e1; color: #cbd5e1;
+            border-radius: 0.25rem; padding: 0.2rem 0.6rem; cursor: pointer; user-select: none;
+            transition: all 0.3s ease; position: relative; font-size: 0.85rem; margin-top: 0.2rem; line-height: 1.2;
+        }
+        .secret-text::after {
+            content: "タップで確認"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+            color: #64748b; font-size: 0.7rem; font-weight: bold; width: max-content; pointer-events: none;
+        }
+        .secret-text.revealed { background-color: #fef3c7; color: #b45309; }
+        .secret-text.revealed::after { display: none; }
+
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        
+        .fade-in { animation: fadeIn 0.4s ease-out forwards; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+
+        #sidebar { transition: width 0.3s ease, padding 0.3s ease; }
+        .disabled-ui { pointer-events: none; opacity: 0.6; }
+
+        /* カスタムトースト通知 */
+        #toast {
+            position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+            background-color: #10B981; color: white; padding: 12px 24px;
+            border-radius: 8px; font-weight: bold; z-index: 9999;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.2);
+            opacity: 0; transition: opacity 0.3s, transform 0.3s; pointer-events: none;
+            transform: translate(-50%, -20px);
+        }
+        .toast-show { opacity: 1 !important; transform: translate(-50%, 0) !important; }
+        .toast-error { background-color: #EF4444 !important; }
+    </style>
+</head>
+<body class="min-h-screen md:h-screen flex flex-col md:flex-row bg-slate-50 relative">
+
+    <div id="toast">メッセージ</div>
+
+    <div id="tutorial-modal" class="fixed inset-0 z-[100] bg-slate-800 bg-opacity-70 backdrop-blur-sm hidden flex-col items-center justify-center p-4">
+        <div id="tutorial-content" class="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 md:p-8 transform scale-95 opacity-0 transition-all duration-300 relative">
+            <h2 class="text-2xl md:text-3xl font-bold text-blue-700 mb-4 text-center">🌍 世界地図のヒミツを探ろう！</h2>
+            <div class="space-y-4 text-slate-700 text-sm md:text-base leading-relaxed">
+                <p>普段、教室や教科書でよく見る四角い地図。<br>実は、丸い地球を無理やり平らにしているから、<span class="font-bold text-red-500">必ずどこかに「ウソ（ゆがみ）」</span>があります。</p>
+                
+                <div class="bg-blue-50 p-4 rounded-xl border border-blue-100 shadow-inner">
+                    <h3 class="font-bold text-blue-800 mb-3 text-center">【 アプリのあそび方 】</h3>
+                    <ul class="space-y-3">
+                        <li class="flex items-start"><span class="mr-2">🌍</span> <span>左のメニューから<strong>中心の都市</strong>を選ぶと、すべての地図が連動して動くよ！</span></li>
+                        <li class="flex items-start"><span class="mr-2">👉</span> <span><strong>ミッション</strong>のボタンを押して地図を比べてみよう。</span></li>
+                        <li class="flex items-start"><span class="mr-2">👆</span> <span>地図の下の<strong>グレーの隠し文字</strong>は、タップすると答えが見れます。</span></li>
+                    </ul>
+                </div>
+                <p class="text-center font-bold text-slate-800 mt-2">さあ、地図に隠されたヒミツを見破ろう！</p>
+            </div>
+            <button onclick="closeTutorial()" class="mt-6 w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-xl shadow-md transition transform hover:scale-105 active:scale-95">
+                実験をスタート！ 🚀
+            </button>
+        </div>
+    </div>
+
+    <div id="sidebar" class="w-full md:w-1/3 lg:w-1/4 bg-white shadow-md z-20 flex flex-col p-4 md:overflow-y-auto border-r border-slate-200 flex-shrink-0">
+        <h1 class="text-xl md:text-2xl font-bold text-slate-800 mb-2 leading-tight">世界地図の<br>ヒミツを探ろう！</h1>
+        
+        <div id="control-panel-inner" class="space-y-5 flex-grow mt-2">
+            
+            <div class="border-l-4 border-slate-400 pl-3">
+                <h2 class="text-sm font-bold text-slate-600 mb-1">STEP 1. 教室でのギモン 🤔</h2>
+                <p class="text-xs text-slate-600 leading-relaxed">
+                    本物の地球儀と壁の地図。形や大きさが違うのはなぜだろう？
+                </p>
+            </div>
+
+            <div class="border-l-4 border-orange-400 pl-3">
+                <h2 class="text-sm font-bold text-orange-700 mb-2">🌍 中心の都市をえらぶ</h2>
+                <select id="city-select" onchange="changeCity(this.value)" class="w-full text-xs font-bold bg-white border border-slate-300 text-slate-700 rounded-lg px-3 py-2 outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100 cursor-pointer shadow-sm hover:bg-slate-50 transition mb-1">
+                    <option value="tokyo">📍 東京（日本） 中心</option>
+                    <option value="london">📍 ロンドン（イギリス） 中心</option>
+                    <option value="ny">📍 ニューヨーク（アメリカ） 中心</option>
+                    <option value="sydney">📍 シドニー（豪州） 中心</option>
+                </select>
+            </div>
+
+            <div class="border-l-4 border-blue-400 pl-3">
+                <h2 class="text-sm font-bold text-blue-700 mb-2">STEP 2. アプリで実験 💻</h2>
+                <p class="text-[10px] text-slate-500 mb-2">※ボタンをもう一度押すと元に戻せます</p>
+                <div class="space-y-2">
+                    <button id="btn-area" onclick="toggleMode('area')" class="w-full bg-white border-2 border-slate-300 hover:border-slate-400 font-bold text-slate-700 py-1.5 px-3 rounded-lg shadow-sm text-sm transition flex items-center justify-between">
+                        <span>1. 大きさくらべ</span> <span id="icon-area" class="text-slate-400 text-xs">▶</span>
+                    </button>
+                    <button id="btn-circle" onclick="toggleMode('circle')" class="w-full bg-white border-2 border-slate-300 hover:border-slate-400 font-bold text-slate-700 py-1.5 px-3 rounded-lg shadow-sm text-sm transition flex items-center justify-between">
+                        <span>2. 形のゆがみ</span> <span id="icon-circle" class="text-slate-400 text-xs">▶</span>
+                    </button>
+                    <button id="btn-route" onclick="toggleMode('route')" class="w-full bg-white border-2 border-slate-300 hover:border-slate-400 font-bold text-slate-700 py-1.5 px-3 rounded-lg shadow-sm text-sm transition flex items-center justify-between">
+                        <span>3. 一番近いルート</span> <span id="icon-route" class="text-slate-400 text-xs">▶</span>
+                    </button>
+                    <button id="btn-east" onclick="toggleMode('east')" class="w-full bg-blue-50 border-2 border-blue-300 hover:border-blue-400 font-bold text-blue-700 py-1.5 px-3 rounded-lg shadow-sm text-sm transition flex items-center justify-between">
+                        <span>4. 真東に進むとどこ？</span> <span id="icon-east" class="text-blue-400 text-xs">▶</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="action-area" class="hidden">
+                <div id="anim-wrapper">
+                    <div id="hint-box" class="text-xs text-slate-700 bg-slate-100 p-3 rounded-lg border border-slate-200 shadow-inner leading-relaxed"></div>
+                    <button id="btn-answer" onclick="toggleAnswer()" class="mt-2 w-full flex items-center justify-center bg-blue-50 text-blue-700 font-bold py-1.5 rounded-lg border border-blue-200 hover:bg-blue-100 transition text-xs">
+                        <span id="answer-btn-text">答え・解説を見る 👀</span>
+                    </button>
+                    <div id="answer-box" class="hidden mt-2 text-xs text-slate-700 bg-white p-3 rounded-lg border-2 border-blue-300 shadow-md leading-relaxed"></div>
+                </div>
+            </div>
+
+            <div class="border-l-4 border-green-500 pl-3 pt-2">
+                <h2 class="text-sm font-bold text-green-700 mb-2">STEP 3. リアルでたしかめる 🌍</h2>
+                <button onclick="setMode('real')" class="w-full bg-white hover:bg-green-50 border-2 border-green-500 text-green-700 font-bold py-2 px-3 rounded-lg shadow-sm text-sm transition">
+                    タコ糸と定規を使おう
+                </button>
+            </div>
+
+            <button id="btn-reset" onclick="resetAll()" class="w-full text-slate-400 hover:text-slate-600 text-xs mt-2 underline">地図と都市をリセット</button>
+
+            <div class="mt-6 pt-4 border-t border-slate-100">
+                <button onclick="document.getElementById('password-area').classList.toggle('hidden')" class="text-slate-300 hover:text-slate-500 text-[10px] w-full flex items-center justify-center transition">
+                    <span>🔑 ひみつの暗号を入力</span>
+                </button>
+                <div id="password-area" class="hidden mt-2 flex gap-1 justify-center px-2">
+                    <input type="text" id="secret-pass" onkeydown="if(event.key==='Enter') checkPassword()" class="w-full text-xs p-1.5 border border-slate-300 rounded outline-none focus:border-purple-400" placeholder="暗号は？">
+                    <button onclick="checkPassword()" class="text-xs bg-slate-600 hover:bg-slate-700 text-white px-3 py-1.5 rounded font-bold transition">解除</button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <div id="main-content" class="relative w-full md:w-2/3 lg:w-3/4 flex flex-col p-4 md:p-6 bg-slate-200 flex-grow md:overflow-y-auto transition-all duration-300">
+        
+        <div class="flex justify-between items-center mb-4 z-10">
+            <h2 class="text-lg font-bold text-slate-700 hidden md:block" id="main-title">3つの地図を比較しよう</h2>
+            <button onclick="toggleSidebar()" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold py-1.5 px-4 rounded-full shadow-md text-sm flex items-center transition ml-auto">
+                <span id="sidebar-toggle-icon">◀ メニューを隠して拡大</span>
+            </button>
+        </div>
+
+        <div id="loading" class="absolute inset-0 bg-slate-50 bg-opacity-90 flex flex-col items-center justify-center z-50 rounded-xl m-4">
+            <div class="animate-spin rounded-full h-10 w-10 border-b-4 border-blue-500 mb-3"></div>
+            <p class="text-lg font-bold text-slate-600">地図データを読み込み中...</p>
+        </div>
+
+        <div id="map-grid-area" class="grid grid-cols-1 lg:grid-cols-2 gap-6 h-full pb-10">
+            
+            <div class="bg-white rounded-xl shadow-md p-4 flex flex-col relative">
+                <div class="mb-3">
+                    <h3 class="font-bold text-lg text-slate-800 text-center">メルカトル図法 <span class="text-xs font-normal ml-1 text-slate-500">(<span class="city-name-label">東京</span>中心)</span></h3>
+                    <div class="text-xs text-slate-600 mt-2 space-y-1 text-center">
+                        <p>⭕️ <b>長所：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">角度が正しい</span></p>
+                        <p>❌ <b>弱点：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">高緯度ほど面積がゆがむ</span></p>
+                    </div>
+                </div>
+                <div id="map-mercator" class="map-container flex-grow border border-slate-200"></div>
+            </div>
+            
+            <div class="bg-white rounded-xl shadow-md p-4 flex flex-col relative">
+                <div class="mb-3">
+                    <h3 class="font-bold text-lg text-slate-800 text-center">正距方位図法 <span class="text-xs font-normal ml-1 text-slate-500">(<span class="city-name-label">東京</span>中心)</span></h3>
+                    <div class="text-xs text-slate-600 mt-2 space-y-1 text-center">
+                        <p>⭕️ <b>長所：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">中心からの距離・方位が正しい</span></p>
+                        <p>❌ <b>弱点：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">外側ほど形・面積がゆがむ</span></p>
+                    </div>
+                </div>
+                <div id="map-azimuthal" class="map-container flex-grow border border-slate-200 mt-1"></div>
+            </div>
+
+            <div id="container-equalearth" class="hidden bg-white rounded-xl shadow-md p-4 flex-col border-2 border-purple-300 relative">
+                <div class="absolute -top-3 -right-3 bg-purple-500 text-white text-[10px] font-bold px-2 py-1 rounded-full shadow animate-bounce">隠しマップ</div>
+                <div class="mb-3">
+                    <h3 class="font-bold text-lg text-purple-800 text-center">イコールアース図法 <span class="text-xs font-normal ml-1 text-slate-500">(<span class="city-name-label">東京</span>中心)</span></h3>
+                    <div class="text-xs text-slate-600 mt-2 space-y-1 text-center">
+                        <p>⭕️ <b>長所：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">面積が正しく、形も自然</span></p>
+                        <p>❌ <b>弱点：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">角度・距離・方位は正しくない</span></p>
+                    </div>
+                </div>
+                <div id="map-equalearth" class="map-container flex-grow border border-slate-200"></div>
+            </div>
+            
+            <div id="container-globe" class="bg-white rounded-xl shadow-md p-4 flex flex-col lg:col-span-2 xl:col-span-1 xl:col-start-1 xl:col-end-3 relative">
+                <div class="mb-3">
+                    <h3 class="font-bold text-lg text-slate-800 text-center">地球儀 <span class="text-xs font-normal ml-1 text-blue-600">👆マウスで回せるよ！</span></h3>
+                    <div class="text-xs text-slate-600 mt-2 space-y-1 text-center">
+                        <p>⭕️ <b>長所：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">距離・方位・面積・形が完璧</span></p>
+                        <p>❌ <b>弱点：</b><span class="secret-text" onclick="this.classList.toggle('revealed')">全体を一度に見れない</span></p>
+                    </div>
+                </div>
+                <div id="map-globe" class="map-container flex-grow border border-slate-200"></div>
+            </div>
+        </div>
+
+        <div id="real-world-panel" class="hidden h-full bg-white rounded-xl shadow-md p-6 lg:p-10 flex flex-col justify-center">
+            <h2 class="text-2xl md:text-3xl font-bold text-green-700 mb-6 text-center border-b-2 border-green-200 pb-4">
+                📱 画面から離れて、教室で確かめてみよう！
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+                <div class="bg-slate-50 p-6 rounded-xl border border-slate-200 shadow-sm">
+                    <h3 class="text-xl font-bold text-slate-800 mb-4 flex items-center"><span class="text-3xl mr-2">🌍</span> 本物の「地球儀」で実験！</h3>
+                    <ul class="list-disc list-inside text-slate-600 space-y-3 leading-relaxed text-sm">
+                        <li>中心の都市から「真東」へ、タコ糸をピーンと張ってみよう。どんなルートを通った？</li>
+                        <li>世界の都市をタコ糸で結んで、最短ルートを作ってみよう。</li>
+                    </ul>
+                </div>
+                <div class="bg-slate-50 p-6 rounded-xl border border-slate-200 shadow-sm">
+                    <h3 class="text-xl font-bold text-slate-800 mb-4 flex items-center"><span class="text-3xl mr-2">🗺️</span> 紙の「世界地図」で実験！</h3>
+                    <ul class="list-disc list-inside text-slate-600 space-y-3 leading-relaxed text-sm">
+                        <li>壁の地図（メルカトル図法）で、都市から真横（真東）に定規を当ててみよう。どこを指す？</li>
+                        <li>タコ糸で確かめた真東のルートを、紙の地図でなぞってみよう。</li>
+                    </ul>
+                </div>
+            </div>
+            
+            <div class="mt-8 p-5 bg-yellow-50 border border-yellow-200 rounded-xl shadow-sm">
+                <label class="font-bold text-yellow-800 text-sm block mb-3">📝 自分の考えをまとめよう</label>
+                <textarea rows="4" class="w-full p-3 text-sm border border-yellow-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-yellow-400 resize-none" placeholder="正しい情報だけでなく、それぞれの地図の「違うところ（ゆがみ・ウソ）」も見つけてみよう。"></textarea>
+            </div>
+            <button onclick="resetAll()" class="mt-6 mx-auto text-slate-500 hover:text-slate-800 underline font-bold text-sm">マップ画面に戻る</button>
+        </div>
+    </div>
+
+    <script>
+        // カスタムトースト通知
+        let toastTimeout;
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast');
+            toast.innerHTML = message;
+            if (isError) toast.classList.add('toast-error'); else toast.classList.remove('toast-error');
+            toast.classList.add('toast-show');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => { toast.classList.remove('toast-show'); }, 3000);
+        }
+
+        function showTutorial() {
+            const modal = document.getElementById('tutorial-modal'); const content = document.getElementById('tutorial-content');
+            modal.classList.remove('hidden'); modal.classList.add('flex'); document.body.style.overflow = 'hidden'; 
+            setTimeout(() => { content.classList.remove('scale-95', 'opacity-0'); content.classList.add('scale-100', 'opacity-100'); }, 50);
+        }
+
+        function closeTutorial() {
+            const modal = document.getElementById('tutorial-modal'); const content = document.getElementById('tutorial-content');
+            content.classList.remove('scale-100', 'opacity-100'); content.classList.add('scale-95', 'opacity-0');
+            setTimeout(() => { modal.classList.add('hidden'); modal.classList.remove('flex'); document.body.style.overflow = ''; }, 300);
+        }
+
+        // --- 都市データの定義 ---
+        const cities = {
+            tokyo:  { name: "東京", coords: [139.69, 35.68], dest: { name: "ニューヨーク", coords: [-74.00, 40.71] } },
+            london: { name: "ロンドン", coords: [-0.12, 51.50], dest: { name: "東京", coords: [139.69, 35.68] } },
+            ny:     { name: "ニューヨーク", coords: [-74.00, 40.71], dest: { name: "東京", coords: [139.69, 35.68] } },
+            sydney: { name: "シドニー", coords: [151.20, -33.86], dest: { name: "東京", coords: [139.69, 35.68] } }
+        };
+        let currentCityKey = 'tokyo';
+        let isTransitioning = false; 
+
+        function checkPassword() {
+            const input = document.getElementById('secret-pass').value.trim();
+            const validPasswords = ["とうご", "トーゴ", "togo", "イコール", "イコールアース", "equal", "equalearth"];
+            
+            if (validPasswords.includes(input.toLowerCase())) {
+                const eqContainer = document.getElementById('container-equalearth');
+                if(!eqContainer.classList.contains('hidden')) { showToast("既に解放されています！"); return; }
+                
+                eqContainer.classList.remove('hidden'); eqContainer.classList.add('flex');
+                const globe = document.getElementById('container-globe');
+                globe.classList.remove('lg:col-span-2', 'xl:col-span-1', 'xl:col-start-1', 'xl:col-end-3');
+                
+                document.getElementById('password-area').classList.add('hidden');
+                document.getElementById('secret-pass').value = "";
+                showToast("🔓 「イコールアース図法」がアンロックされました！");
+                
+                requestAnimationFrame(() => { requestAnimationFrame(() => {
+                    window.dispatchEvent(new Event('resize'));
+                    if (currentMode !== 'reset' && currentMode !== 'real') { 
+                        const activeMode = currentMode; setMode('reset'); setTimeout(() => { setMode(activeMode); }, 50); 
+                    }
+                });});
+            } else { showToast("❌ 暗号が違います。授業を思い出して！", true); }
+        }
+
+        function resetAll() {
+            setMode('reset');
+            if (currentCityKey !== 'tokyo') { 
+                document.getElementById('city-select').value = 'tokyo'; 
+                changeCity('tokyo'); 
+            }
+        }
+
+        function getGreatCirclePoint(lon1, lat1, bearing, distanceDeg) {
+            const rL1 = lat1 * Math.PI / 180, rLon1 = lon1 * Math.PI / 180, brg = bearing * Math.PI / 180, dist = distanceDeg * Math.PI / 180;
+            const rL2 = Math.asin(Math.sin(rL1) * Math.cos(dist) + Math.cos(rL1) * Math.sin(dist) * Math.cos(brg));
+            let rLon2 = rLon1 + Math.atan2(Math.sin(brg) * Math.sin(dist) * Math.cos(rL1), Math.cos(dist) - Math.sin(rL1) * Math.sin(rL2));
+            let lonDeg = rLon2 * 180 / Math.PI;
+            while (lonDeg > 180) lonDeg -= 360; while (lonDeg < -180) lonDeg += 360;
+            return [lonDeg, rL2 * 180 / Math.PI];
+        }
+
+        function createEastRhumbLine(startLon, startLat, totalDeg) {
+            let lines = [], currentLine = [];
+            for (let i = 0; i <= 100; i++) {
+                let lon = startLon + (totalDeg * i / 100);
+                let normalizedLon = lon; while (normalizedLon > 180) normalizedLon -= 360; while (normalizedLon < -180) normalizedLon += 360;
+                currentLine.push([normalizedLon, startLat]);
+                if (i < 100) {
+                    let nextLon = startLon + (totalDeg * (i + 1) / 100);
+                    let nextNormalized = nextLon; while (nextNormalized > 180) nextNormalized -= 360; while (nextNormalized < -180) nextNormalized += 360;
+                    if (normalizedLon > 0 && nextNormalized < 0 && (normalizedLon - nextNormalized) > 180) {
+                        currentLine.push([180, startLat]); lines.push(currentLine); currentLine = [[-180, startLat]];
+                    }
+                }
+            }
+            lines.push(currentLine); return { type: "MultiLineString", coordinates: lines };
+        }
+
+        let worldData; let currentMode = 'reset'; let circleData = []; const MAX_CIRCLES = 20; let isDraggingGlobe = false; 
+
+        const maps = {
+            mercator: { id: 'map-mercator', projection: null, path: null, svg: null },
+            azimuthal: { id: 'map-azimuthal', projection: null, path: null, svg: null },
+            globe: { id: 'map-globe', projection: null, path: null, svg: null },
+            equalearth: { id: 'map-equalearth', projection: null, path: null, svg: null }
+        };
+
+        function toggleSidebar() {
+            const sidebar = document.getElementById('sidebar'); const mainContent = document.getElementById('main-content');
+            const icon = document.getElementById('sidebar-toggle-icon'); const title = document.getElementById('main-title');
+
+            if (sidebar.classList.contains('hidden')) {
+                sidebar.classList.remove('hidden'); sidebar.classList.add('md:flex'); 
+                mainContent.classList.remove('md:w-full'); icon.innerHTML = "◀ メニューを隠して拡大"; title.style.display = "block";
+            } else {
+                sidebar.classList.add('hidden'); sidebar.classList.remove('md:flex');
+                mainContent.classList.add('md:w-full'); icon.innerHTML = "▶ メニューを開く"; title.style.display = "none";
+            }
+            requestAnimationFrame(() => { requestAnimationFrame(() => { window.dispatchEvent(new Event('resize')); }); });
+            setTimeout(() => { window.dispatchEvent(new Event('resize')); }, 350);
+        }
+
+        async function init() {
+            try {
+                const response = await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+                if (!response.ok) throw new Error("Network error");
+                const topoData = await response.json();
+                worldData = topojson.feature(topoData, topoData.objects.countries);
+                
+                const cw = document.getElementById(maps.mercator.id).clientWidth || 300; 
+                const ch = document.getElementById(maps.mercator.id).clientHeight || 300;
+                const minDim = Math.min(cw, ch); 
+                const initCity = cities[currentCityKey].coords;
+
+                maps.mercator.projection = d3.geoMercator().scale(cw / 5.5).translate([cw / 2, ch / 2]).rotate([-initCity[0], 0]);
+                maps.azimuthal.projection = d3.geoAzimuthalEquidistant().scale(minDim / 2.6).translate([cw / 2, ch / 2]).rotate([-initCity[0], -initCity[1]]).clipAngle(179.99); 
+                maps.globe.projection = d3.geoOrthographic().scale(minDim / 2.1).translate([cw / 2, ch / 2]).rotate([-initCity[0], -initCity[1]]);
+                maps.equalearth.projection = d3.geoEqualEarth().scale(cw / 5.5).translate([cw / 2, ch / 2]).rotate([-initCity[0], 0]);
+
+                Object.keys(maps).forEach(key => {
+                    const m = maps[key]; m.path = d3.geoPath().projection(m.projection);
+                    m.svg = d3.select(`#${m.id}`).append("svg").attr("width", "100%").attr("height", "100%")
+                        .attr("viewBox", `0 0 ${cw} ${ch}`).attr("preserveAspectRatio", "xMidYMid meet");
+                    m.svg.append("path").datum({type: "Sphere"}).attr("class", "sphere").attr("d", m.path);
+                    m.svg.append("path").datum(d3.geoGraticule()()).attr("class", "graticule").attr("d", m.path);
+                    m.svg.append("g").attr("class", "countries").selectAll("path").data(worldData.features).enter().append("path")
+                        .attr("class", d => `land country-${d.id}`).attr("d", m.path).append("title").text(d => d.properties.name);
+                    m.svg.append("g").attr("class", "gimmick-layer");
+                    
+                    m.svg.on("click", (event) => handleMapClick(event, m.projection, key));
+                });
+                
+                maps.globe.svg.call(d3.drag()
+                    .on("start", () => { isDraggingGlobe = true; })
+                    .on("drag", (event) => {
+                        const proj = maps.globe.projection; const rotate = proj.rotate(); const k = 75 / proj.scale();
+                        proj.rotate([rotate[0] + event.dx * k, rotate[1] - event.dy * k]); maps.globe.svg.selectAll("path").attr("d", maps.globe.path);
+                    })
+                    .on("end", () => { setTimeout(() => { isDraggingGlobe = false; }, 50); }) 
+                );
+
+                document.getElementById('loading').style.display = 'none';
+                showTutorial();
+                setTimeout(() => { window.dispatchEvent(new Event('resize')); }, 100);
+                window.addEventListener('resize', handleResize);
+            } catch (error) { 
+                document.getElementById('loading').innerHTML = '<p class="text-red-600 font-bold p-4 text-center bg-white rounded shadow">地図データの読み込みに失敗しました。</p>'; 
+                document.getElementById('control-panel-inner').classList.add('disabled-ui'); 
+            }
+        }
+
+        function changeCity(cityKey) {
+            if (isTransitioning) return;
+            isTransitioning = true; currentCityKey = cityKey; const city = cities[cityKey];
+            
+            document.querySelectorAll('.city-name-label').forEach(el => el.innerText = city.name);
+
+            d3.selectAll('.gimmick-layer').transition().duration(200).style('opacity', 0);
+            
+            const startAzRotate = maps.azimuthal.projection.rotate(); const targetAzRotate = [-city.coords[0], -city.coords[1]];
+            const startGlRotate = maps.globe.projection.rotate(); const targetGlRotate = [-city.coords[0], -city.coords[1]];
+            const startMeRotate = maps.mercator.projection.rotate(); const targetMeRotate = [-city.coords[0], 0];
+            const startEqRotate = maps.equalearth.projection.rotate(); const targetEqRotate = [-city.coords[0], 0];
+            
+            d3.transition().duration(800).tween("rotate", function() {
+                const iAz = d3.interpolate(startAzRotate, targetAzRotate); const iGl = d3.interpolate(startGlRotate, targetGlRotate);
+                const iMe = d3.interpolate(startMeRotate, targetMeRotate); const iEq = d3.interpolate(startEqRotate, targetEqRotate);
+                return function(t) {
+                    maps.azimuthal.projection.rotate(iAz(t)); maps.globe.projection.rotate(iGl(t));
+                    maps.mercator.projection.rotate(iMe(t)); maps.equalearth.projection.rotate(iEq(t));
+                    
+                    Object.keys(maps).forEach(key => {
+                        if (maps[key].svg) maps[key].svg.selectAll("path.land, path.graticule").attr("d", maps[key].path);
+                    });
+                };
+            }).on("end", () => {
+                isTransitioning = false;
+                if (currentMode !== 'reset' && currentMode !== 'real') { 
+                    const activeMode = currentMode; setMode('reset'); setMode(activeMode); 
+                }
+                d3.selectAll('.gimmick-layer').transition().duration(300).style('opacity', 1);
+            });
+        }
+
+        function toggleMode(mode) {
+            if (isTransitioning) return;
+            if (currentMode === mode) { setMode('reset'); } else { setMode(mode); }
+        }
+
+        function updateButtonStyles(activeMode) {
+            const buttons = ['area', 'circle', 'route', 'east'];
+            buttons.forEach(mode => {
+                const btn = document.getElementById(`btn-${mode}`); const icon = document.getElementById(`icon-${mode}`);
+                if (!btn || !icon) return;
+                if (mode === activeMode) {
+                    btn.classList.add('bg-slate-200', 'border-slate-400'); btn.classList.remove('bg-white', 'bg-blue-50');
+                    icon.innerHTML = "✖️ 閉じる"; icon.classList.add('text-red-500', 'font-bold'); icon.classList.remove('text-slate-400', 'text-blue-400');
+                } else {
+                    btn.classList.remove('bg-slate-200', 'border-slate-400');
+                    if(mode === 'east') btn.classList.add('bg-blue-50'); else btn.classList.add('bg-white');
+                    icon.innerHTML = "▶"; icon.classList.remove('text-red-500', 'font-bold');
+                    if(mode === 'east') icon.classList.add('text-blue-400'); else icon.classList.add('text-slate-400');
+                }
+            });
+        }
+
+        function triggerAnimation(elementId) {
+            const el = document.getElementById(elementId);
+            if (!el) return; el.classList.remove('fade-in'); void el.offsetWidth; el.classList.add('fade-in');
+        }
+
+        function isEqualEarthUnlocked() { return !document.getElementById('container-equalearth').classList.contains('hidden'); }
+
+        function setMode(mode) {
+            currentMode = mode; updateButtonStyles(mode);
+
+            const mapArea = document.getElementById('map-grid-area'); const realPanel = document.getElementById('real-world-panel');
+            const actionArea = document.getElementById('action-area'); const hintBox = document.getElementById('hint-box');
+            const answerBox = document.getElementById('answer-box'); const btnAnswer = document.getElementById('btn-answer');
+            const answerBtnText = document.getElementById('answer-btn-text');
+
+            if (mode === 'real') {
+                mapArea.classList.add('hidden'); actionArea.classList.add('hidden');
+                realPanel.classList.remove('hidden'); triggerAnimation('real-world-panel'); return;
+            } else { mapArea.classList.remove('hidden'); realPanel.classList.add('hidden'); }
+
+            d3.selectAll('.land').classed('highlight-a', false).classed('highlight-b', false).classed('highlight-c', false);
+            if (mode !== 'circle') { circleData = []; d3.selectAll('.gimmick-layer').selectAll('*').remove(); } 
+            else { d3.selectAll('.route-feature, .route-feature-blue, .route-feature-red, .point-feature, .point-feature-blue, .point-feature-red, .point-feature-start').remove(); }
+
+            answerBox.classList.add('hidden'); 
+            btnAnswer.classList.replace('bg-slate-50', 'bg-blue-50'); btnAnswer.classList.replace('text-slate-600', 'text-blue-700');
+            answerBtnText.innerHTML = "答え・解説を見る 👀";
+
+            const city = cities[currentCityKey]; const dest = city.dest; let extraText = "";
+
+            if (mode === 'area') {
+                actionArea.classList.remove('hidden'); triggerAnimation('anim-wrapper');
+                d3.selectAll('.country-304').classed('highlight-a', true); d3.selectAll('.country-036').classed('highlight-b', true); d3.selectAll('.country-076').classed('highlight-c', true); 
+                
+                if (isEqualEarthUnlocked()) extraText = "<br><br><span class='text-purple-600 font-bold'>✨イコールアース図法を見てみて！</span><br>地球儀と同じように、<b>国の大きさが正しく比べられる</b>ね。トーゴの首相がこの地図を使いたがった理由がわかるはず！";
+
+                hintBox.innerHTML = "💡 <b>見つけてみよう：</b> 地球儀が本当の大きさだよ。グリーンランド（<span class='text-red-500 font-bold'>朱</span>）、オーストラリア（<span class='text-blue-600 font-bold'>青</span>）、赤道を通るブラジル（<span class='text-green-500 font-bold'>緑</span>）を見比べて。<br>他の地図では、<b>どこがどう違って（ゆがんで）</b>しまっているかな？";
+                answerBox.innerHTML = "✅ <b>解説：</b> 本当はオーストラリアやブラジルの方がずっと大きいですね！ 平面の地図はどうしても<b>犠牲になる情報（ウソ）</b>が出ます。<br>・メルカトル図法は高緯度に行くほど巨大に描かれます。<br>・正距方位図法は中心から離れるほど、形が横に引き伸ばされてしまうのです。" + extraText;
+            
+            } else if (mode === 'circle') {
+                actionArea.classList.remove('hidden'); triggerAnimation('anim-wrapper');
+                if (isEqualEarthUnlocked()) extraText = "<br>・イコールアース図法：面積は正しいが、<b>端にいくと丸が少しゆがんで</b>しまう。";
+
+                hintBox.innerHTML = `💡 <b>見つけてみよう：</b> 地球儀では丸いのに、他の地図では場所によって丸の<b>「大きさ」や「形」がどう違って（おかしくなって）</b>しまう？<br><span class='text-slate-500'>※いろんな場所をクリックして丸を置いてみよう。</span>`;
+                answerBox.innerHTML = "✅ <b>解説：</b> 平面の地図には必ず弱点があります。<br>・メルカトル図法：形は保たれるが、<b>面積（大きさ）が狂う</b><br>・正距方位図法：中心からの距離は正しいが、<b>外側ほど形が横にゆがむ</b>" + extraText;
+            
+            } else if (mode === 'route') {
+                actionArea.classList.remove('hidden'); triggerAnimation('anim-wrapper');
+                
+                const routeLine = { type: "LineString", coordinates: [city.coords, dest.coords] };
+                Object.keys(maps).forEach(key => {
+                    const g = maps[key].svg.select('.gimmick-layer');
+                    g.append("path").datum(routeLine).attr("class", "route-feature").attr("d", maps[key].path);
+                    g.selectAll(".point").data([{ type: "Point", coordinates: city.coords }, { type: "Point", coordinates: dest.coords }]).enter().append("path").attr("class", "point-feature").attr("d", maps[key].path.pointRadius(5));
+                });
+                hintBox.innerHTML = `💡 <b>見つけてみよう：</b> ${city.name}から${dest.name}への最短ルートだよ。正距方位図法ではまっすぐな直線だけど、メルカトル図法だと<b>どう違って（曲がって）</b>見える？`;
+                answerBox.innerHTML = "✅ <b>解説：</b> メルカトル図法では最短ルートが大きくカーブして見えますね。メルカトル図法は「角度」を正しく見せるための地図なので、<b>距離や最短ルートを測るのには全く向いていない（ウソになる）</b>地図なのです。";
+            
+            } else if (mode === 'east') {
+                actionArea.classList.remove('hidden'); triggerAnimation('anim-wrapper');
+                
+                const eastRhumb = createEastRhumbLine(city.coords[0], city.coords[1], 150); 
+                const endPtGreatCircle = getGreatCirclePoint(city.coords[0], city.coords[1], 90, 150);
+                const eastGreatCircle = { type: "LineString", coordinates: [city.coords, endPtGreatCircle] };
+                
+                Object.keys(maps).forEach(key => {
+                    const g = maps[key].svg.select('.gimmick-layer');
+                    g.append("path").datum(eastRhumb).attr("class", "route-feature-blue").attr("d", maps[key].path);
+                    g.append("path").datum(eastGreatCircle).attr("class", "route-feature-red").attr("d", maps[key].path);
+                    g.append("path").datum({type: "Point", coordinates: city.coords}).attr("class", "point-feature-start").attr("d", maps[key].path.pointRadius(5));
+                    
+                    let blueGoalLon = city.coords[0] + 150; while(blueGoalLon > 180) blueGoalLon -= 360; while(blueGoalLon < -180) blueGoalLon += 360;
+                    g.append("path").datum({type: "Point", coordinates: [blueGoalLon, city.coords[1]]}).attr("class", "point-feature-blue").attr("d", maps[key].path.pointRadius(5));
+                    g.append("path").datum({type: "Point", coordinates: endPtGreatCircle}).attr("class", "point-feature-red").attr("d", maps[key].path.pointRadius(5));
+                });
+                
+                hintBox.innerHTML = `💡 <b>見つけてみよう：</b> ${city.name}から「真横」に向かって進むとどこに着く？<br>・メルカトル図法での真横（<span class='text-blue-600 font-bold'>青線</span>）<br>・本当のまっすぐな真東（<span class='text-red-500 font-bold'>朱色線</span>）<br>どうしてこんな『ズレ』が生まれると思う？`;
+                answerBox.innerHTML = "✅ <b>解説：</b> メルカトル図法（四角い地図）で真横に進むと緯線に沿って進みますが、地球は丸いため、本当のまっすぐ（大圏航路）を進むと赤道側へ大きく曲がっていきます。「四角い地図の真横＝本当の真東」という錯覚が、地図が生み出す最大のウソなのです。";
+            } else if (mode === 'reset') {
+                actionArea.classList.add('hidden'); 
+                document.querySelectorAll('.secret-text').forEach(el => el.classList.remove('revealed'));
+            }
+        }
+
+        function toggleAnswer() {
+            const answerBox = document.getElementById('answer-box'); 
+            const btnAnswer = document.getElementById('btn-answer');
+            const answerBtnText = document.getElementById('answer-btn-text');
+            
+            if (answerBox.classList.contains('hidden')) {
+                answerBox.classList.remove('hidden'); triggerAnimation('answer-box'); 
+                answerBtnText.innerHTML = "答えを閉じる 🙈";
+                btnAnswer.classList.replace('bg-blue-50', 'bg-slate-50'); btnAnswer.classList.replace('text-blue-700', 'text-slate-600');
+            } else {
+                answerBox.classList.add('hidden'); 
+                answerBtnText.innerHTML = "答え・解説を見る 👀";
+                btnAnswer.classList.replace('bg-slate-50', 'bg-blue-50'); btnAnswer.classList.replace('text-slate-600', 'text-blue-700');
+            }
+        }
+
+        function handleMapClick(event, currentProjection, mapKey) {
+            if (currentMode !== 'circle' || isTransitioning || isDraggingGlobe) return; 
+            
+            const lonLat = currentProjection.invert(d3.pointer(event)); 
+            if (!lonLat) return;
+            
+            // 円筒図法は緯度85度以上を描画できないため、極地のクリックを無視する
+            if (Math.abs(lonLat[1]) > 85 && (mapKey === 'mercator' || mapKey === 'equalearth')) return; 
+
+            circleData.push(d3.geoCircle().center(lonLat).radius(8)());
+            if (circleData.length > MAX_CIRCLES) circleData.shift(); 
+
+            Object.keys(maps).forEach(key => maps[key].svg.select('.gimmick-layer').selectAll(".circle-feature").data(circleData).join("path").attr("class", "circle-feature").attr("d", maps[key].path));
+        }
+
+        function handleResize() {
+            Object.keys(maps).forEach(key => {
+                const m = maps[key]; if (!m.svg) return;
+                const container = document.getElementById(m.id);
+                if (!container || container.clientWidth === 0) return;
+                
+                const cw = container.clientWidth; const ch = container.clientHeight;
+                const minDim = Math.min(cw, ch);
+
+                m.svg.attr("viewBox", `0 0 ${cw} ${ch}`);
+                
+                if (key === 'mercator' || key === 'equalearth') {
+                    m.projection.scale(cw / 5.5).translate([cw / 2, ch / 2]);
+                } else if (key === 'azimuthal') {
+                    m.projection.scale(minDim / 2.6).translate([cw / 2, ch / 2]);
+                } else if (key === 'globe') {
+                    m.projection.scale(minDim / 2.1).translate([cw / 2, ch / 2]);
+                }
+                m.svg.selectAll("path").attr("d", m.path);
+            });
+        }
+        
+        init();
+    </script>
+</body>
+</html>
